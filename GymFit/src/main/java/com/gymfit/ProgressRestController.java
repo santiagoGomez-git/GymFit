@@ -13,14 +13,24 @@ public class ProgressRestController {
     private final LogRepository logs;
     private final ExerciseRepository exercises;
 
-    // DTO inmutable (Java 23 Record) para serialización JSON limpia
+    // DTO enriquecido con métricas calculadas (Volumen y 1RM estimado)
     public record ProgressPointDTO(
             Long id,
             String date,
             Double weightKg,
             Integer sets,
             Integer reps,
+            Double estimated1RM,
+            Double totalVolume,
             String notes
+    ) {}
+
+    // DTO para tarjetas de KPIs por ejercicio
+    public record ExerciseSummaryDTO(
+            Double personalRecordKg,
+            Double current1RM,
+            Double progressPercentage,
+            int totalSessions
     ) {}
 
     public ProgressRestController(LogRepository logs, ExerciseRepository exercises) {
@@ -34,15 +44,32 @@ public class ProgressRestController {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Ejercicio no encontrado");
         }
         return logs.findByExerciseIdAndWeightKgIsNotNullOrderByDateAscIdAsc(exerciseId).stream()
-                .map(l -> new ProgressPointDTO(
-                        l.id,
-                        l.date != null ? l.date.toString() : "",
-                        l.weightKg,
-                        l.setsCompleted,
-                        l.repsCompleted,
-                        l.notes
-                ))
+                .map(this::toDTO)
                 .toList();
+    }
+
+    @GetMapping("/{exerciseId}/resumen")
+    public ExerciseSummaryDTO getSummaryByExercise(@PathVariable Long exerciseId) {
+        if (!exercises.existsById(exerciseId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Ejercicio no encontrado");
+        }
+        List<WorkoutLog> history = logs.findByExerciseIdAndWeightKgIsNotNullOrderByDateAscIdAsc(exerciseId);
+
+        if (history.isEmpty()) {
+            return new ExerciseSummaryDTO(0.0, 0.0, 0.0, 0);
+        }
+
+        double maxWeight = history.stream().mapToDouble(l -> l.weightKg).max().orElse(0.0);
+        double firstWeight = history.get(0).weightKg;
+        WorkoutLog lastlog = history.get(history.size()-1);
+        double lastWeight = lastlog.weightKg;
+        double latest1RM = calculate1RM(lastWeight, lastlog.repsCompleted);
+
+        double progressPct = firstWeight > 0
+                ? Math.round(((lastWeight - firstWeight) / firstWeight) * 1000.0) / 10.0
+                : 0.0;
+
+        return new ExerciseSummaryDTO(maxWeight, latest1RM, progressPct, history.size());
     }
 
     @PostMapping
@@ -54,7 +81,7 @@ public class ProgressRestController {
             @RequestParam(defaultValue = "10") Integer reps,
             @RequestParam(defaultValue = "") String notes) {
 
-        if (weightKg <= 0 || date == null || date.isAfter(LocalDate.now())) {
+        if (weightKg <= 0 || sets <= 0 || reps <= 0 || date == null || date.isAfter(LocalDate.now())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Datos de carga inválidos");
         }
 
@@ -71,7 +98,31 @@ public class ProgressRestController {
         log.repsCompleted = reps;
         log.notes = notes.strip();
 
-        WorkoutLog saved = logs.save(log);
-        return new ProgressPointDTO(saved.id, saved.date.toString(), saved.weightKg, saved.setsCompleted, saved.repsCompleted, saved.notes);
+        return toDTO(logs.save(log));
+    }
+
+    private ProgressPointDTO toDTO(WorkoutLog l) {
+        int s = l.setsCompleted != null ? l.setsCompleted : 1;
+        int r = l.repsCompleted != null ? l.repsCompleted : 1;
+        double e1rm = calculate1RM(l.weightKg, r);
+        double volume = Math.round((l.weightKg * s * r) * 10.0) / 10.0;
+
+        return new ProgressPointDTO(
+                l.id,
+                l.date != null ? l.date.toString() : "",
+                l.weightKg,
+                s,
+                r,
+                e1rm,
+                volume,
+                l.notes
+        );
+    }
+
+    // Fórmula de Epley para estimar fuerza máxima a 1 repetición
+    private double calculate1RM(double weight, Integer reps) {
+        if (reps == null || reps <= 1) return weight;
+        double raw = weight * (1.0 + (reps / 30.0));
+        return Math.round(raw * 10.0) / 10.0;
     }
 }

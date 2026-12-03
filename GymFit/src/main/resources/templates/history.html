@@ -7,10 +7,10 @@
     <header th:replace="~{layout :: topbar('Historial y Progreso')}"></header>
     <div th:replace="~{layout :: alerts}"></div>
 
-    <!-- PANEL NUEVO: CURVA DE PROGRESIÓN DE FUERZA (API REST + CHART.JS) -->
+    <!-- PANEL DE ANÁLISIS DE PROGRESIÓN DE FUERZA -->
     <section class="panel" style="margin-bottom: 1.5rem;">
         <div class="section-heading">
-            <h2>Evolución de cargas por ejercicio</h2>
+            <h2>Evolución de cargas y fuerza máxima</h2>
             <select id="exerciseSelect" style="max-width: 280px;">
                 <option th:each="ex : ${exercises}"
                         th:value="${ex.id}"
@@ -18,7 +18,23 @@
             </select>
         </div>
 
-        <div style="position: relative; height: 260px; width: 100%; margin: 1rem 0;">
+        <!-- TARJETAS DE MÉTRICAS DINÁMICAS (KPIs) -->
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0.75rem; margin: 1rem 0;">
+            <div style="padding: 0.85rem; border-radius: 8px; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25);">
+                <span style="font-size: 0.8rem; opacity: 0.8; display: block;">Récord Personal (PR)</span>
+                <strong id="kpiPr" style="font-size: 1.35rem; color: #10b981;">0 kg</strong>
+            </div>
+            <div style="padding: 0.85rem; border-radius: 8px; background: rgba(99, 102, 241, 0.08); border: 1px solid rgba(99, 102, 241, 0.25);">
+                <span style="font-size: 0.8rem; opacity: 0.8; display: block;">1RM Estimado (Epley)</span>
+                <strong id="kpi1rm" style="font-size: 1.35rem; color: #6366f1;">0 kg</strong>
+            </div>
+            <div style="padding: 0.85rem; border-radius: 8px; background: rgba(128, 128, 128, 0.08); border: 1px solid rgba(128, 128, 128, 0.2);">
+                <span style="font-size: 0.8rem; opacity: 0.8; display: block;">Progreso Acumulado</span>
+                <strong id="kpiProgress" style="font-size: 1.35rem;">0%</strong>
+            </div>
+        </div>
+
+        <div style="position: relative; height: 270px; width: 100%; margin: 1rem 0;">
             <canvas id="progressChart"></canvas>
         </div>
         <p id="emptyChartMsg" style="display:none; text-align:center; opacity:0.75; margin: 1rem 0;">
@@ -26,7 +42,7 @@
         </p>
 
         <!-- FORMULARIO RÁPIDO CONTRA @RestController (/api/progreso) -->
-        <form id="progressForm" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.75rem; align-items: end; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid rgba(128,128,128,0.2);">
+        <form id="progressForm" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0.75rem; align-items: end; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid rgba(128,128,128,0.2);">
             <input type="hidden" id="csrfToken" th:name="${_csrf.parameterName}" th:value="${_csrf.token}" />
             <input type="hidden" id="csrfHeader" th:value="${_csrf.headerName}" />
 
@@ -36,7 +52,7 @@
             </div>
             <div>
                 <label for="progWeight" style="display:block; font-size:0.85rem; margin-bottom:0.25rem;">Peso (kg)</label>
-                <input type="number" id="progWeight" step="0.5" min="1" max="500" placeholder="Ej: 75" required />
+                <input type="number" id="progWeight" step="0.5" min="1" max="500" placeholder="Ej: 80" required />
             </div>
             <div>
                 <label for="progSets" style="display:block; font-size:0.85rem; margin-bottom:0.25rem;">Series</label>
@@ -56,7 +72,7 @@
         </form>
     </section>
 
-    <!-- PANEL ORIGINAL AMPLIADO: TABLA DE HISTORIAL -->
+    <!-- TABLA DE HISTORIAL -->
     <section class="panel">
         <div class="section-heading">
             <h2>Entrenamientos y marcas completadas</h2>
@@ -74,7 +90,7 @@
                     <th></th>
                 </tr>
                 </thead>
-                <tbody>
+                <tbody id="logsTableBody">
                 <tr th:each="l : ${logs}">
                     <td th:text="${#temporals.format(l.date,'dd/MM/yyyy')}"></td>
                     <td th:text="${l.routineName}"></td>
@@ -110,11 +126,25 @@
     const emptyMsg = document.getElementById('emptyChartMsg');
     let chartInstance = null;
 
-    async function loadProgressChart(exerciseId) {
+    async function loadDashboardData(exerciseId) {
         if (!exerciseId) return;
-        const res = await fetch(`/api/progreso/${exerciseId}`);
-        if (!res.ok) return;
-        const data = await res.json();
+
+        // Peticiones concurrentes a ambos endpoints REST
+        const [resPoints, resSummary] = await Promise.all([
+            fetch(`/api/progreso/${exerciseId}`),
+            fetch(`/api/progreso/${exerciseId}/resumen`)
+        ]);
+
+        if (!resPoints.ok || !resSummary.ok) return;
+
+        const data = await resPoints.json();
+        const summary = await resSummary.json();
+
+        // Actualizar tarjetas KPI
+        document.getElementById('kpiPr').textContent = `${summary.personalRecordKg} kg`;
+        document.getElementById('kpi1rm').textContent = `${summary.current1RM} kg`;
+        const sign = summary.progressPercentage > 0 ? '+' : '';
+        document.getElementById('kpiProgress').textContent = `${sign}${summary.progressPercentage}%`;
 
         if (chartInstance) {
             chartInstance.destroy();
@@ -133,20 +163,33 @@
             type: 'line',
             data: {
                 labels: data.map(p => p.date),
-                datasets: [{
-                    label: 'Peso levantado (kg)',
-                    data: data.map(p => p.weightKg),
-                    borderColor: '#10b981',
-                    backgroundColor: 'rgba(16, 185, 129, 0.15)',
-                    borderWidth: 3,
-                    pointRadius: 5,
-                    tension: 0.25,
-                    fill: true
-                }]
+                datasets: [
+                    {
+                        label: 'Peso levantado (kg)',
+                        data: data.map(p => p.weightKg),
+                        borderColor: '#10b981',
+                        backgroundColor: 'rgba(16, 185, 129, 0.15)',
+                        borderWidth: 3,
+                        pointRadius: 5,
+                        tension: 0.25,
+                        fill: true
+                    },
+                    {
+                        label: '1RM Estimado (kg)',
+                        data: data.map(p => p.estimated1RM),
+                        borderColor: '#6366f1',
+                        borderDash: [6, 4],
+                        borderWidth: 2,
+                        pointRadius: 4,
+                        tension: 0.25,
+                        fill: false
+                    }
+                ]
             },
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
                 scales: {
                     y: { beginAtZero: false, title: { display: true, text: 'Kilogramos (kg)' } }
                 }
@@ -154,7 +197,7 @@
         });
     }
 
-    select.addEventListener('change', () => loadProgressChart(select.value));
+    select.addEventListener('change', () => loadDashboardData(select.value));
 
     document.getElementById('progressForm').addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -182,12 +225,12 @@
         if (res.ok) {
             document.getElementById('progWeight').value = '';
             document.getElementById('progNotes').value = '';
-            await loadProgressChart(select.value);
+            await loadDashboardData(select.value);
         }
     });
 
     if (select.value) {
-        loadProgressChart(select.value);
+        loadDashboardData(select.value);
     }
 </script>
 </body>
